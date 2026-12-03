@@ -33,6 +33,18 @@ class Database:
                   helpful INTEGER NOT NULL, reason TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   event_type TEXT, company_id TEXT, user_id TEXT, details TEXT, created_at INTEGER);
+                CREATE TABLE IF NOT EXISTS policy_drafts (
+                  id TEXT PRIMARY KEY, company_id TEXT NOT NULL, actor TEXT NOT NULL,
+                  prompt TEXT NOT NULL, filename TEXT NOT NULL, file_path TEXT NOT NULL,
+                  base_version_id TEXT, next_version_number INTEGER NOT NULL,
+                  action TEXT NOT NULL CHECK(action IN ('update','add','create')),
+                  section_number TEXT NOT NULL, section_title TEXT NOT NULL,
+                  summary TEXT NOT NULL, previous_section_text TEXT NOT NULL,
+                  updated_section_text TEXT NOT NULL,
+                  status TEXT NOT NULL CHECK(status IN ('DRAFT','ACTIVATED')) DEFAULT 'DRAFT',
+                  activated_version_id TEXT,
+                  created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                CREATE INDEX IF NOT EXISTS draft_scope ON policy_drafts(company_id, id);
             ''')
     @contextmanager
     def connect(self):
@@ -119,3 +131,33 @@ class Database:
     def events(self, company, limit, offset):
         with self.connect() as db:
             return [dict(r) for r in db.execute('SELECT * FROM audit WHERE company_id=? ORDER BY id DESC LIMIT ? OFFSET ?', (company, limit, offset))]
+    def next_version_number(self, company):
+        with self.connect() as db:
+            return db.execute('SELECT COALESCE(MAX(number),0)+1 FROM versions WHERE company_id=?', (company,)).fetchone()[0]
+    def save_draft(self, draft_id, company, actor, prompt, filename, file_path, base_version_id,
+                   next_version_number, action, section_number, section_title, summary,
+                   previous_section_text, updated_section_text, request_id):
+        with self.connect() as db:
+            db.execute(
+                '''INSERT INTO policy_drafts(
+                    id, company_id, actor, prompt, filename, file_path, base_version_id,
+                    next_version_number, action, section_number, section_title, summary,
+                    previous_section_text, updated_section_text, status
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (draft_id, company, actor, prompt, filename, file_path, base_version_id,
+                 next_version_number, action, section_number, section_title, summary,
+                 previous_section_text, updated_section_text, 'DRAFT'),
+            )
+            self._audit(db, company, actor, 'policy_draft_created', request_id,
+                        {'draft_id': draft_id, 'filename': filename, 'section': section_number})
+            return dict(db.execute('SELECT * FROM policy_drafts WHERE id=? AND company_id=?', (draft_id, company)).fetchone())
+    def get_draft(self, company, draft_id):
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM policy_drafts WHERE id=? AND company_id=?', (draft_id, company)).fetchone()
+            return dict(row) if row else None
+    def mark_draft_activated(self, company, draft_id, activated_version_id, actor, request_id):
+        with self.connect() as db:
+            db.execute("UPDATE policy_drafts SET status='ACTIVATED', activated_version_id=? WHERE id=? AND company_id=?",
+                       (activated_version_id, draft_id, company))
+            self._audit(db, company, actor, 'policy_draft_activated', request_id,
+                        {'draft_id': draft_id, 'version_id': activated_version_id})

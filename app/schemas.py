@@ -112,3 +112,30 @@ class AuditEvent(StrictModel):
     request_id: str
     detail: str
     created: str
+
+class PolicyPromptRequest(StrictModel):
+    prompt: str = Field(min_length=5, max_length=2000)
+    @field_validator('prompt')
+    @classmethod
+    def normalize_prompt(cls, value):
+        value = ' '.join(value.split())
+        if len(value) < 5:
+            raise ValueError('Policy change prompt must be at least 5 characters')
+        return value
+
+class PolicyDraftResponse(StrictModel):
+    draft_id: str
+    company_id: str
+    filename: str
+    file_path: str
+    base_version_id: str | None = None
+    next_version_number: int
+    action: Literal['update', 'add', 'create']
+    section_number: str
+    section_title: str
+    summary: str
+    previous_section_text: str
+    updated_section_text: str
+    download_url: str
+    status: Literal['DRAFT', 'ACTIVATED']
+    created: str

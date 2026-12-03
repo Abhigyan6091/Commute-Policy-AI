@@ -1,6 +1,13 @@
 const $ = id => document.getElementById(id);
 let token = '', epoch = 0, controller = new AbortController();
 let demoTokens = {};
+let activeDraft = null;
+
+function resetDraftPreview() {
+  activeDraft = null;
+  const preview = $('draft-preview');
+  if (preview) preview.style.display = 'none';
+}
 
 function node(tag, text, cls) {
   const el = document.createElement(tag);
@@ -14,6 +21,9 @@ function clearSession() {
   controller.abort();
   controller = new AbortController();
   token = '';
+  resetDraftPreview();
+  const promptEditor = $('prompt-policy-editor');
+  if (promptEditor) promptEditor.style.display = 'none';
   try { localStorage.removeItem('commutepolicy_token'); } catch (e) {}
   $('messages').replaceChildren();
   $('token').value = '';
@@ -92,15 +102,24 @@ function setToken(nextToken, label = 'Connected') {
     if (authStatus) {
       if (payload.role === 'policy_admin') {
         authStatus.className = 'role-badge success';
-        authStatus.innerHTML = '<strong>Administrator Authorized:</strong> Policy upload, version staging, and audit controls are unlocked.';
+        authStatus.innerHTML = '<strong>Administrator Authorized:</strong> Policy prompt editing, file upload, version staging, and audit controls are unlocked.';
       } else {
         authStatus.className = 'role-badge warning';
         authStatus.innerHTML = '<strong>Employee Session Active:</strong> Policy uploads and lifecycle controls are restricted to administrators. Switch to <strong>Apex Administration (Sarah)</strong> above to manage policies.';
       }
     }
+
+    resetDraftPreview();
+    const promptEditor = $('prompt-policy-editor');
+    if (promptEditor) {
+      promptEditor.style.display = payload.role === 'policy_admin' ? 'block' : 'none';
+    }
   } else {
     badge.textContent = 'Unknown Session';
     $('session-status').textContent = 'Custom token connected.';
+    resetDraftPreview();
+    const promptEditor = $('prompt-policy-editor');
+    if (promptEditor) promptEditor.style.display = 'none';
   }
 }
 
@@ -389,5 +408,120 @@ $('audit').addEventListener('click', async () => {
     }
   }
 });
+
+// Admin Prompt-Based Policy Draft Generation
+const promptForm = $('prompt-draft-form');
+if (promptForm) {
+  promptForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const promptInput = $('policy-prompt');
+    const generateBtn = $('generate-draft-btn');
+    const promptText = promptInput.value.trim();
+    if (!promptText) return;
+
+    generateBtn.disabled = true;
+    generateBtn.textContent = 'Generating policy file via LLM...';
+    $('admin-result').textContent = 'Analyzing active policy sections and generating updated policy file...';
+
+    try {
+      const draft = await api('/api/v1/admin/policies/prompt-draft', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: promptText })
+      });
+      activeDraft = draft;
+
+      $('draft-action-tag').textContent = draft.action.toUpperCase();
+      $('draft-section-label').textContent = `Section ${draft.section_number} — ${draft.section_title}`;
+      $('draft-filename').textContent = draft.filename;
+      $('draft-filepath').textContent = draft.file_path;
+      $('draft-summary').textContent = draft.summary;
+
+      const prevBlock = $('draft-prev-block');
+      if (draft.previous_section_text) {
+        prevBlock.style.display = 'flex';
+        $('draft-prev-text').textContent = draft.previous_section_text;
+      } else {
+        prevBlock.style.display = 'none';
+      }
+      $('draft-next-text').textContent = draft.updated_section_text;
+
+      const confirmBtn = $('confirm-activate-draft');
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'Confirm & Activate Policy';
+      $('draft-preview').style.display = 'flex';
+
+      $('admin-result').textContent = `[DRAFT CREATED] New policy file generated.\n\nFile: ${draft.filename}\nLocation: ${draft.file_path}\nTarget: Section ${draft.section_number} — ${draft.section_title}\nSummary: ${draft.summary}\n\nReview the diff preview above and click "Confirm & Activate Policy" to make it live.`;
+
+      const notice = node('div', undefined, 'msg-assistant');
+      notice.append(
+        node('div', 'POLICY DRAFT FILE GENERATED', 'status-pill needs_clarification'),
+        node('div', `Created new policy file "${draft.filename}" (${draft.file_path}) updating Section ${draft.section_number} — ${draft.section_title}. Summary: ${draft.summary} Review and click "Confirm & Activate Policy" in the Admin panel to publish it live.`)
+      );
+      $('messages').append(notice);
+      $('messages').scrollTop = $('messages').scrollHeight;
+    } catch (err) {
+      $('admin-result').textContent = `[ERROR] Draft generation failed: ${err.message}`;
+    } finally {
+      generateBtn.disabled = false;
+      generateBtn.textContent = 'Generate Policy Draft';
+    }
+  });
+}
+
+// Confirm & Activate Generated Policy Draft
+const confirmDraftBtn = $('confirm-activate-draft');
+if (confirmDraftBtn) {
+  confirmDraftBtn.addEventListener('click', async () => {
+    if (!activeDraft) return;
+    confirmDraftBtn.disabled = true;
+    confirmDraftBtn.textContent = 'Indexing & Activating...';
+
+    try {
+      const activated = await api(`/api/v1/admin/policies/prompt-draft/${activeDraft.draft_id}/activate`, {
+        method: 'POST'
+      });
+      confirmDraftBtn.textContent = 'Activated';
+      $('admin-result').textContent = `[SUCCESS] Generated policy file activated!\n\nFile: ${activeDraft.filename}\nVersion ID: ${activated.id}\nVersion Number: ${activated.number}\nStatus: ${activated.status}\nCreated: ${activated.created}`;
+
+      const alertMsg = node('div', undefined, 'msg-assistant');
+      alertMsg.append(
+        node('div', 'PROMPT POLICY UPDATE ACTIVATED', 'status-pill answered'),
+        node('div', `File "${activeDraft.filename}" (Version ${activated.number}) is now ACTIVE for ${activeDraft.company_id}. Section ${activeDraft.section_number} — ${activeDraft.section_title} has been updated. Ask a policy question in chat to verify the live change!`)
+      );
+      $('messages').append(alertMsg);
+      $('messages').scrollTop = $('messages').scrollHeight;
+    } catch (err) {
+      confirmDraftBtn.disabled = false;
+      confirmDraftBtn.textContent = 'Confirm & Activate Policy';
+      $('admin-result').textContent = `[ERROR] Activation failed: ${err.message}`;
+    }
+  });
+}
+
+// Authenticated Download of Generated Policy File
+const downloadDraftBtn = $('download-draft-file');
+if (downloadDraftBtn) {
+  downloadDraftBtn.addEventListener('click', async () => {
+    if (!activeDraft || !token) return;
+    try {
+      const response = await fetch(activeDraft.download_url, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!response.ok) throw new Error('Failed to download generated policy file.');
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = activeDraft.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      $('admin-result').textContent = `[ERROR] Download failed: ${err.message}`;
+    }
+  });
+}
 
 window.addEventListener('DOMContentLoaded', initApp);

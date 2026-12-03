@@ -5,8 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MoveInSync — Commute Policy Desk</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6">
-  <script src="/static/app.js?v=6" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <script src="/static/app.js?v=7" defer></script>
 </head>
 
 <body>
@@ -71,6 +71,41 @@
 
           <div id="admin-auth-status" class="role-badge warning">
             Restricted: Employee session active. Policy uploads and activation require Administrator role. Select <strong>Apex Administration (Sarah)</strong> above to manage policies.
+          </div>
+
+          <!-- Admin-Only Prompt-Based Policy Editor -->
+          <div id="prompt-policy-editor" class="prompt-editor-box" style="display: none;">
+            <div class="small font-bold mb-4">Prompt-Based Policy Editor (LLM)</div>
+            <p class="small text-muted">Describe a policy change or new rule in plain English. The LLM updates only the relevant section, generates a new versioned file, and lets you preview before activating.</p>
+            <form id="prompt-draft-form" class="upload-form">
+              <label for="policy-prompt">Rule Change Instruction:</label>
+              <textarea id="policy-prompt" rows="3" maxlength="2000" placeholder="e.g., Change female security escort cutoff from 8 PM to 9:30 PM, or raise max cab fare limit to INR 1500." required></textarea>
+              <button type="submit" id="generate-draft-btn" class="btn btn-primary btn-block">Generate Policy Draft</button>
+            </form>
+
+            <div id="draft-preview" class="draft-preview" style="display: none;">
+              <div class="draft-meta">
+                <span id="draft-action-tag" class="welcome-tag">UPDATE</span>
+                <span id="draft-section-label" class="small font-bold"></span>
+              </div>
+              <div class="draft-file-notice small">
+                <div><strong>New File Created:</strong> <code id="draft-filename"></code></div>
+                <div class="text-muted">Saved at: <code id="draft-filepath"></code></div>
+              </div>
+              <p id="draft-summary" class="small"></p>
+              <div id="draft-prev-block" class="diff-block diff-prev">
+                <div class="diff-label">Previous Rule Text</div>
+                <pre id="draft-prev-text"></pre>
+              </div>
+              <div class="diff-block diff-next">
+                <div class="diff-label">Updated Rule Text (Generated)</div>
+                <pre id="draft-next-text"></pre>
+              </div>
+              <div class="actions mt-8">
+                <button type="button" id="confirm-activate-draft" class="btn btn-accent">Confirm & Activate Policy</button>
+                <button type="button" id="download-draft-file" class="btn btn-secondary">Download File</button>
+              </div>
+            </div>
           </div>
 
           <div class="sample-upload-box">

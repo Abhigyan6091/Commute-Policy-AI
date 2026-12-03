@@ -267,5 +267,35 @@ class FakeLLM:
             'support': [{'chunk_id': chosen.chunk_id, 'quote': quote}] if chosen else [],
             'clarifying_question': 'Please specify your shift and trip type.' if status == 'needs_clarification' else None
         })
+    async def generate_policy_patch(self, company_name, prompt, section_catalog, candidate_sections, next_section_number):
+        """Deterministic offline policy-patch double for unit tests and keyless dev mode."""
+        target = candidate_sections[0] if candidate_sections else (section_catalog[0] if section_catalog else None)
+        if target and re.search(r'new section|add a new|electric vehicle|ev charging|bicycle', prompt.lower()) and not any(
+            k in target.get('section_title', '').lower() for k in ['escort', 'cost', 'cancel', 'weekend', 'night', 'airport', 'guest']
+        ):
+            target = None
+        if target:
+            sec_num = str(target['section_number'])
+            sec_title = str(target['section_title'])
+            body = target.get('body', '').strip()
+            if '\n\nOperational procedure:' in body:
+                rule_part, proc_part = body.split('\n\nOperational procedure:', 1)
+                updated_body = f"{rule_part} Administrator directive ({company_name}): {prompt.strip()}\n\nOperational procedure:{proc_part}"
+            else:
+                updated_body = f"{prompt.strip()}\n\nOperational procedure: Verified and enforced by the {company_name} transport desk upon dispatch."
+            return json.dumps({
+                'action': 'update',
+                'section_number': sec_num,
+                'section_title': sec_title,
+                'updated_section_body': updated_body,
+                'summary': f"Updated Section {sec_num} ({sec_title}) based on administrator instruction.",
+            })
+        return json.dumps({
+            'action': 'add',
+            'section_number': str(next_section_number),
+            'section_title': 'Administrator policy amendment',
+            'updated_section_body': f"{prompt.strip()}\n\nOperational procedure: Transport desk enforces this rule across all eligible bookings for {company_name}.",
+            'summary': f"Added Section {next_section_number} based on administrator instruction.",
+        })
     async def close(self):
         return None

@@ -15,9 +15,10 @@ from app import audit, call_budget, citation
 from app.config import Settings
 from app.database import Database
 from app.ingestion import Ingestor, UploadError
-from app.llm import HostedLLM
+from app.llm import HostedLLM, ProviderError
+from app.policy_editor import create_policy_draft
 from app.retrieval import LocalEmbedder, Retriever, VectorStore
-from app.schemas import AuditEvent, ChatResponse, Feedback, Principal, Question, Version
+from app.schemas import AuditEvent, ChatResponse, Feedback, PolicyDraftResponse, PolicyPromptRequest, Principal, Question, Version
 from app.security import BodyLimitMiddleware, RateLimiter, admin, principal
 from app.service import ChatService
 
@@ -116,6 +117,58 @@ def create_app(settings=None, embedder=None, llm=None):
             raise HTTPException(422, str(exc)) from None
         finally:
             await file.close()
+    def _resolve_draft(request: Request, p: Principal, draft_id: str):
+        draft = request.app.state.db.get_draft(p.company_id, draft_id)
+        if draft is None:
+            raise HTTPException(404, 'Draft not found')
+        allowed_dir = (request.app.state.settings.data_dir / 'generated_policies' / p.company_id).resolve()
+        file_path = Path(draft['file_path']).resolve()
+        if not file_path.is_relative_to(allowed_dir) or not file_path.exists():
+            raise HTTPException(404, 'Generated policy file not found')
+        return draft, file_path
+    @app.post('/api/v1/admin/policies/prompt-draft', response_model=PolicyDraftResponse, status_code=201)
+    async def prompt_draft(body: PolicyPromptRequest, request: Request, p: Principal = Depends(admin)):
+        no_tenant_query(request)
+        request.app.state.limiter.check(p.company_id, p.user_id)
+        try:
+            return await create_policy_draft(
+                request.app.state.db,
+                request.app.state.retriever,
+                request.app.state.chat.llm,
+                request.app.state.settings,
+                p,
+                body.prompt,
+                request.state.request_id,
+            )
+        except (ProviderError, TimeoutError):
+            raise HTTPException(503, 'Policy authoring LLM is temporarily unavailable. Please try again.') from None
+        except (ValueError, json.JSONDecodeError, UploadError) as exc:
+            raise HTTPException(422, str(exc)) from None
+    @app.post('/api/v1/admin/policies/prompt-draft/{draft_id}/activate', response_model=Version, status_code=201)
+    async def activate_prompt_draft(draft_id: str, request: Request, p: Principal = Depends(admin)):
+        no_tenant_query(request)
+        request.app.state.limiter.check(p.company_id, p.user_id)
+        draft, file_path = _resolve_draft(request, p, draft_id)
+        if draft['status'] == 'ACTIVATED':
+            raise HTTPException(409, 'Draft has already been activated')
+        try:
+            data = file_path.read_bytes()
+            version = await run_in_threadpool(
+                request.app.state.ingestor.ingest, p, draft['filename'], data, request.state.request_id
+            )
+            await run_in_threadpool(
+                request.app.state.db.mark_draft_activated,
+                p.company_id, draft_id, version['id'], p.user_id, request.state.request_id,
+            )
+            request.app.state.chat.cache.clear()
+            return version
+        except UploadError as exc:
+            raise HTTPException(422, str(exc)) from None
+    @app.get('/api/v1/admin/policies/prompt-draft/{draft_id}/download')
+    def download_prompt_draft(draft_id: str, request: Request, p: Principal = Depends(admin)):
+        no_tenant_query(request)
+        draft, file_path = _resolve_draft(request, p, draft_id)
+        return FileResponse(file_path, media_type='text/plain', filename=draft['filename'])
     @app.get('/api/v1/admin/policies/versions', response_model=list[Version])
     def versions(request: Request, p: Principal = Depends(admin)):
         no_tenant_query(request)
